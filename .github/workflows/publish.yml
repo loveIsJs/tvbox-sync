@@ -130,7 +130,7 @@ jobs:
                   f.write("### publish 改写与校验\n\n")
                   f.write("| 文件 | 改写处 | 校验 | 残留 niubihu1 |\n|---|---|---|---|\n")
                   f.write("\n".join(rows) + "\n")
-              f.write("| `spider` | %s | %s | - |\n\n" % (spider_hits, spider_note))
+                  f.write("| `spider` | %s | %s | - |\n\n" % (spider_hits, spider_note))
 
           print("\n".join(rows))
           print("total rewrites: %d" % total)
