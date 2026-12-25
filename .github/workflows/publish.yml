@@ -1,0 +1,132 @@
+name: publish
+
+on:
+  workflow_run:
+    workflows: ["daily-sync"]
+    types: [completed]
+  schedule:
+    - cron: '50 21 * * *'   # UTC 21:50 = 北京 05:50，daily-sync 之后兜底
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout loveIsJs/tvbox (main)
+        uses: actions/checkout@v4
+        with:
+          repository: loveIsJs/tvbox
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN }}
+
+      - name: Prepare publish branch
+        run: |
+          set -euo pipefail
+          git config user.name "loveIsJs"
+          git config user.email "loveIsJs@users.noreply.github.com"
+          git fetch --no-tags origin '+refs/heads/publish:refs/remotes/origin/publish' || true
+          if git rev-parse --verify -q refs/remotes/origin/publish >/dev/null; then
+            echo "publish branch exists, fast-forward base = origin/publish"
+            git checkout -B publish refs/remotes/origin/publish
+            git read-tree -u --reset origin/main
+          else
+            echo "publish branch missing, creating from main"
+            git checkout -B publish origin/main
+          fi
+
+      - name: Rewrite self references and validate
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+
+          OLD = "raw.githubusercontent.com/niubihu1/tvbox/main/"
+          NEW = "raw.githubusercontent.com/loveIsJs/tvbox/publish/"
+          FILES = ["1.json", "tv8.json", "自用仓库.txt", "live.txt"]
+          JSON_FILES = {"1.json", "tv8.json", "自用仓库.txt"}
+
+          def load_json(path):
+              raw = pathlib.Path(path).read_text(encoding="utf-8-sig")
+              body = "\n".join(l for l in raw.splitlines() if not l.strip().startswith("//"))
+              return json.loads(body)
+
+          def describe(data):
+              if "sites" in data:
+                  return "sites=%d" % len(data["sites"])
+              if "storeHouse" in data:
+                  return "storeHouse=%d urls=%d" % (len(data["storeHouse"]), len(data.get("urls", [])))
+              if "urls" in data:
+                  return "urls=%d" % len(data["urls"])
+              return "keys=%d" % len(data)
+
+          rows, failed, total = [], [], 0
+          for name in FILES:
+              p = pathlib.Path(name)
+              if not p.exists():
+                  failed.append("%s: missing" % name)
+                  rows.append("| `%s` | - | MISSING | - |" % name)
+                  continue
+              n = p.read_text(encoding="utf-8").count(OLD)
+              if n:
+                  p.write_text(p.read_text(encoding="utf-8").replace(OLD, NEW), encoding="utf-8")
+              now = p.read_text(encoding="utf-8")
+              total += n
+              try:
+                  if len(now.strip()) < 100:
+                      raise ValueError("file too small, likely truncated")
+                  detail = describe(load_json(name)) if name in JSON_FILES \
+                           else "lines=%d" % len(now.splitlines())
+              except Exception as e:
+                  failed.append("%s: %s: %s" % (name, type(e).__name__, e))
+                  detail = "INVALID"
+              residual = now.count("niubihu1")
+              if residual:
+                  print("::warning file=%s::still references niubihu1 (%d)" % (name, residual))
+              rows.append("| `%s` | %d | %s | %d |" % (name, n, detail, residual))
+
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as f:
+                  f.write("### publish 改写与校验\n\n")
+                  f.write("| 文件 | 改写处 | 校验 | 残留 niubihu1 |\n|---|---|---|---|\n")
+                  f.write("\n".join(rows) + "\n\n")
+
+          print("\n".join(rows))
+          print("total rewrites: %d" % total)
+          if failed:
+              for item in failed:
+                  print("::error::%s" % item)
+              sys.exit(1)
+          PY
+
+      - name: Commit and push publish
+        id: push
+        run: |
+          set -euo pipefail
+          git add -A
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "publish is already up to date"
+            exit 0
+          fi
+          head=$(git rev-parse --short=7 origin/main)
+          git commit -m "publish: sync from main@${head}"
+          git push origin HEAD:refs/heads/publish
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "pushed publish@$(git rev-parse --short=7 HEAD) (main@${head})"
+
+      - name: Write summary
+        if: always()
+        run: |
+          {
+            echo "### publish branch"
+            echo "- changed: \`${{ steps.push.outputs.changed }}\`"
+            echo "- publish HEAD: \`$(git rev-parse --short=7 publish 2>/dev/null || echo n/a)\`"
+            echo "- main HEAD: \`$(git rev-parse --short=7 origin/main 2>/dev/null || echo n/a)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
