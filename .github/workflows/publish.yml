@@ -6,6 +6,10 @@ on:
     types: [completed]
   schedule:
     - cron: '50 21 * * *'   # UTC 21:50 = 北京 05:50，daily-sync 之后兜底
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish.yml'
   workflow_dispatch:
 
 permissions: {}
