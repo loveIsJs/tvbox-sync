@@ -48,7 +48,7 @@ jobs:
       - name: Rewrite self references and validate
         run: |
           python3 - <<'PY'
-          import json, os, pathlib, sys
+          import hashlib, json, os, pathlib, re, sys
 
           OLD = "raw.githubusercontent.com/niubihu1/tvbox/main/"
           NEW = "raw.githubusercontent.com/loveIsJs/tvbox/publish/"
@@ -69,6 +69,36 @@ jobs:
                   return "urls=%d" % len(data["urls"])
               return "keys=%d" % len(data)
 
+          SPIDER_BASE = ("https://gh-proxy.org/"
+                         "https://raw.githubusercontent.com/loveIsJs/tvbox/publish/jar/")
+
+          def selfhost_spider():
+              p = pathlib.Path("1.json")
+              if not p.exists():
+                  return "-", "1.json missing"
+              text = p.read_text(encoding="utf-8")
+              m = re.search(r'"spider"\s*:\s*"([^"]*)"', text)
+              if not m:
+                  return "-", "no spider field"
+              raw = m.group(1)
+              parts = raw.split(";md5;")
+              url = parts[0]
+              md5 = parts[1].strip().lower() if len(parts) > 1 else ""
+              base = url.split("?")[0].rstrip("/").rsplit("/", 1)[-1]
+              local = pathlib.Path("jar") / base
+              if not local.is_file():
+                  print("::warning::spider jar %s not in repo, keep original" % base)
+                  return "0", "jar/%s missing" % base
+              local_md5 = hashlib.md5(local.read_bytes()).hexdigest()
+              if md5 and local_md5 != md5:
+                  print("::warning::spider md5 mismatch %s: declared %s local %s" % (base, md5, local_md5))
+              value = SPIDER_BASE + base + (";md5;" + (md5 or local_md5))
+              if value == raw:
+                  return "0", "already self-hosted (%s)" % base
+              p.write_text(text[:m.start(1)] + value + text[m.end(1):], encoding="utf-8")
+              return "1", "jar/%s md5 %s" % (base, md5 or local_md5)
+          spider_hits, spider_note = selfhost_spider()
+          print("spider: rewrote=%s (%s)" % (spider_hits, spider_note))
           rows, failed, total = [], [], 0
           for name in FILES:
               p = pathlib.Path(name)
@@ -99,7 +129,8 @@ jobs:
               with open(summary, "a", encoding="utf-8") as f:
                   f.write("### publish 改写与校验\n\n")
                   f.write("| 文件 | 改写处 | 校验 | 残留 niubihu1 |\n|---|---|---|---|\n")
-                  f.write("\n".join(rows) + "\n\n")
+                  f.write("\n".join(rows) + "\n")
+              f.write("| `spider` | %s | %s | - |\n\n" % (spider_hits, spider_note))
 
           print("\n".join(rows))
           print("total rewrites: %d" % total)
